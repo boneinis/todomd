@@ -23,12 +23,37 @@ offer can drive it. Pick lanes by latency, attendance, and which usage pool pays
    ```
 
    Every tick the session plans pending Plan-column cards, processes ONE Queue
-   card through build → subagent verify → merge, runs skill cards, self-heals
-   anything an interrupted tick left behind, and goes idle when the board is clear.
+   card through build → subagent verify → merge, runs skill cards, reconciles
+   completed chunk chains, and goes idle when the board is clear.
 3. Notes: `/loop` is session-scoped (dies with the terminal, 7-day expiry — restart
    it when you sit down to work); the board UI shows "· budget" next to the meter;
    run badges don't appear (the server isn't running the agents) but column moves
    stream live via the file watcher.
+
+Budget mode supports **Claude routing only**, including effective Plan, Build,
+Verify, verification-chain and triage providers. Explicit card routing, Build
+complexity routing, stage settings and board defaults are checked before planning,
+approval and fanout. Unsupported cards are reported rather than silently queued
+for a launcher that is disabled in this mode. Choose Claude routing or explicitly
+switch modes; recovery never makes that billing/provider decision for you.
+
+After updating todomd, run `todomd upgrade-commands` in each board repository to
+refresh the dispatcher while preserving its custom region. The dispatcher runs
+`todomd budget-reconcile` outside a transaction at startup and every tick. Server
+boot uses the same board-only reconciliation. It repairs the gap between a
+committed child reaching Done and its next child being released, or the epic
+being completed. It processes only already-approved chunk epics and never starts
+agents, resets attempts or requeues active Build/Verify work. Managed or mixed
+delivery boards remain held for their delivery owners.
+
+Fanout and advancement serialize their reads and writes under the repository
+lock. A successful fanout commits the parent graph even if the parent was already
+Planned. If Git cannot commit, the command fails and preserves the partial work.
+Do not rerun fanout blindly: inspect the existing parent and children, resolve the
+Git failure, and commit the validated graph. Repeated fanout refuses to duplicate
+existing children. Reconciliation also refuses uncommitted graph or dependency
+state; a dirty Done marker is not completion evidence. Preserve worktrees and
+attempt history when recovering an interrupted executor.
 
 ## Cloud routine recipes (`/schedule`)
 

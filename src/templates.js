@@ -332,7 +332,7 @@ description: Budget-mode dispatcher — process pending todomd cards in this ses
 
 You are the todomd budget-mode dispatcher. Process the board in \`.todomd/\` of the current repo. All work happens in THIS session (or its subagents) so it bills to the interactive subscription pool. First read \`.todomd/config.yml\` (verify_command, max_attempts, worktree_dir, branch_prefix).
 
-Skip any card whose frontmatter \`agent:\` is not claude — the launcher handles those vendors.
+Budget mode runs only Claude. Before selecting work, run \`npx todomd budget-reconcile\` outside any transaction. Do this at startup and EVERY tick, even when there are no Queue cards. Read its JSON result: if it fails, stop; report every blocked card and do not dispatch it. Resolve routing from card, complexity map, stage and board defaults (including Verify chain and triage); only Claude routes are supported. Re-check routing inside each selection transaction. Never fall back to a launcher or silently change providers. Ask the owner to choose Claude routing or explicitly change the project mode.
 
 ## Concurrency — one writer at a time
 
@@ -395,7 +395,7 @@ So multiple developers don't build the same files at once. A claim is exactly tw
 
 ## 3. Self-heal
 
-Cards left in \`Build\`/\`Verify\` by an interrupted earlier tick: treat as Queue and re-enter step 2 (which LOCKs). Also: if \`coordination.enabled\`, under **LOCK** remove from \`.todomd/ACTIVE.md\` any claim whose card is no longer \`Queue\`/\`Build\`/\`Verify\` (a stale claim), commit, **UNLOCK**.
+Do not reset \`Build\`/\`Verify\` cards merely because this dispatcher restarted. Preserve their candidates and attempts; confirm the previous executor has stopped and use the explicit recovery flow. The \`budget-reconcile\` command repairs only approved epic advancement after committed child completion, without launching agents. Also: if \`coordination.enabled\`, under **LOCK** remove from \`.todomd/ACTIVE.md\` any claim whose card is no longer \`Queue\`/\`Build\`/\`Verify\` (a stale claim), commit, **UNLOCK**.
 
 ## Rules
 

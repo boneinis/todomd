@@ -153,6 +153,7 @@ test('budget: DAG chunks release all children with no unmet dependencies', async
   assert.deepEqual(readCard(repo, chunkB).data.dependencies, []);
   assert.deepEqual(readCard(repo, chunkC).data.dependencies, [chunkA, chunkB]);
 
+  await moveCard(repo, 'task-epic-dag', 'Queue', { reason: 'approved' });
   const firstMoved = await advanceEpicChildren(repo, 'task-epic-dag');
   assert.deepEqual(firstMoved.sort(), [chunkA, chunkB].sort());
   assert.equal(status(repo, chunkA), 'Queue');
