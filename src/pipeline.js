@@ -5,6 +5,10 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import yaml from 'js-yaml';
 import { loadConfig, normalizeConfig, loadBoard, readCard, cardParseFailure, dependencyIssues, readRunLog, moveCard, reorderCards, sortCardsByBoardOrder, patchFrontmatter, appendRunLog, commitCardChanges, withRepoLock, withoutRepoLockContext, parseChunks, setArchived, readLocalPrompt, ensureGitExcluded, cardTldr, explicitCardTldr, descriptionSummarySource, descriptionSummaryHash, readSummaryCache, writeSummaryCache } from './board.js';
 import { materializeChunks, advanceEpicChildren } from './chunks.js';
+import { normalizeVendor, normalizeBuildProfile, BUILD_PROFILES, COMPLEXITY_LEVELS, complexityRoute, cardVendor } from './agent-routing.js';
+export { normalizeVendor, normalizeBuildProfile, COMPLEXITY_LEVELS } from './agent-routing.js';
+import { budgetRoutingBlocker, budgetProjectBlocker } from './budget-policy.js';
+import { reconcileBudget } from './budget-reconcile.js';
 import { isEpicCard, resolveCardModes, epicActiveChildren } from './build-mode.js';
 import { isGitRepo, addWorktree, refreshWorktreeBase, archiveBranchForRestart, removeWorktree, mergeBranch, branchTouchesBoard, branchAddedForbidden, linkIntoWorktree, baseBranch, currentBranch, git } from './git.js';
 import { runStage, describeDeniedActions } from './runner.js';
@@ -324,57 +328,6 @@ async function orchMove(project, id, to, reason) {
 
 const SUPPORTED_VENDORS = new Set(SUPPORTED_VENDOR_LIST);
 
-export function normalizeVendor(value) {
-  const vendor = String(value || '').trim().toLowerCase();
-  const aliases = { anthropic: 'claude', openai: 'codex', google: 'gemini', agy: 'gemini', moonshot: 'kimi' };
-  return aliases[vendor] || vendor;
-}
-
-const BUILD_PROFILES = new Set(['standard', 'long', 'split_required']);
-
-export function normalizeBuildProfile(value) {
-  const profile = String(value || '').trim().toLowerCase();
-  return BUILD_PROFILES.has(profile) ? profile : 'standard';
-}
-
-export const COMPLEXITY_LEVELS = ['trivial', 'low', 'medium', 'high', 'very-high'];
-
-// Build-only routing by the Plan stage's difficulty rating. `stages.Build.
-// route_by_complexity` maps a level to `{ agent, model? }` (or a bare agent
-// name). It is consulted only when the card carries no explicit `agent:` (a
-// human pin always wins), has a rating, and is a standard-profile build —
-// long and split work stays on the column default. A map entry's model is
-// authoritative for that provider; absent, the provider's own default applies
-// rather than the column's model, which belongs to the column's provider.
-// Unknown levels and malformed entries are ignored, so a typo degrades to
-// today's routing instead of parking cards. `stages` is an EXEC_KEY, so the
-// map is read from the committed config.
-function complexityRoute(config, card, stageName) {
-  if (stageName !== 'Build' || !card?.data || card.data.agent) return null;
-  const map = (config.stages || {})[stageName]?.route_by_complexity;
-  if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
-  const level = String(card.data.complexity || '').trim().toLowerCase();
-  if (!COMPLEXITY_LEVELS.includes(level)) return null;
-  if (normalizeBuildProfile(card.data.build_profile) !== 'standard') return null;
-  const spec = map[level];
-  const entry = typeof spec === 'string' ? { agent: spec } : (spec && typeof spec === 'object' ? spec : null);
-  const agent = String(entry?.agent || '').trim().toLowerCase();
-  if (!agent) return null;
-  const model = String(entry?.model || '').trim();
-  return { level, agent, model: model || undefined };
-}
-
-// Override precedence is normally card → column → board. Plan and Verify are
-// independent, explicitly-routed stages: a Build provider selected on a card
-// must not replace either planning or independent quality control. Build
-// alone has one more tier between card and column: the complexity map.
-function cardVendor(config, card, stageName) {
-  const stageAgent = stageName && (config.stages || {})[stageName]?.agent;
-  if (['Plan', 'Verify', 'Recovery'].includes(stageName) && stageAgent) return normalizeVendor(stageAgent);
-  const routed = complexityRoute(config, card, stageName);
-  return normalizeVendor(card?.data?.agent || routed?.agent || stageAgent || config.default_agent || 'claude');
-}
-
 // The complete state-independent approval gate shared by the board UI and
 // voice prepare/confirm. Live-run handling stays immediately above the Queue
 // branch in humanMove (voice applies the same guard from its fresh effects).
@@ -389,6 +342,14 @@ export async function approvalEligibility(project, card, config = loadConfig(pro
     return { ok: false, error: 'cards are assigned from Planned (approve a plan first)' };
   }
   if (!(await isGitRepo(project.path))) return { ok: false, error: 'pipeline needs a git repo' };
+  const budgetBlocked = budgetProjectBlocker(project.path, config) || budgetRoutingBlocker(config, card);
+  if (budgetBlocked) return budgetBlocked;
+  if (config.mode === 'budget' && isEpicCard(card)) {
+    for (const child of loadBoard(project.path).cards.filter(c => c.parent === id)) {
+      const blocked = budgetRoutingBlocker(config, { data: child });
+      if (blocked) return blocked;
+    }
+  }
   const agent = cardVendor(config, card, 'Build');
   if (!SUPPORTED_VENDORS.has(agent)) {
     return { ok: false, error: `agent "${agent}" not supported (have: ${[...SUPPORTED_VENDORS].join(', ')})` };
@@ -1640,6 +1601,10 @@ export async function humanMove(project, id, to, { instruction = '' } = {}) {
   if (card.parseError) return cardParseFailure(card);
   const from = card.data.status;
   const config = loadConfig(project.path);
+  if (['Plan', 'Queue', 'Build'].includes(to)) {
+    const blocked = budgetProjectBlocker(project.path, config) || budgetRoutingBlocker(config, card);
+    if (blocked) return blocked;
+  }
   const key = runKey(project.name, id);
   const live = children.get(key);
   const pend = pending.get(key);
@@ -4519,6 +4484,11 @@ export async function reconcileOnBoot() {
       // in Build/Verify with no file progress for 30+ min, nudge (don't act):
       // that's the common budget failure (no /loop running → cards stuck silent).
       if ((loadConfig(project.path).mode || 'launcher') === 'budget') {
+        const recovery = await reconcileBudget(project.path);
+        if (!recovery.ok || recovery.blocked.length) {
+          setBanner(`budget-recovery:${project.name}`, 'warn', recovery.error ||
+            `${project.name}: ${recovery.blocked.map(b => b.error).join('; ')}`);
+        }
         try {
           const tdir = path.join(project.path, '.todomd', 'tasks');
           const stuck = loadBoard(project.path).cards.filter((c) =>

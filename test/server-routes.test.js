@@ -15,6 +15,17 @@ import * as scheduler from '../src/scheduler.js';
 import { recordUsage } from '../src/runstore.js';
 import { seedDelivery } from './delivery-fixture.js';
 
+// Route-contract tests need a fixed inventory, not the developer's installed
+// gateway catalog (which can retire a model independently of this source).
+const priorGeminiBin = process.env.TODOMD_GEMINI_BIN;
+const geminiFixture = path.join(tmp('route-models'), 'agy');
+fs.writeFileSync(geminiFixture, '#!/usr/bin/env node\nprocess.stdout.write("gemini-3.7-flash-high\\tFixture\\n");\n', { mode: 0o755 });
+process.env.TODOMD_GEMINI_BIN = geminiFixture;
+after(() => {
+  if (priorGeminiBin === undefined) delete process.env.TODOMD_GEMINI_BIN;
+  else process.env.TODOMD_GEMINI_BIN = priorGeminiBin;
+});
+
 // The epic-delete test drives a build that hangs until it's signalled. A live
 // agent child is a ref'd handle — one left behind (cancel path missed, an early
 // assertion failure) keeps this process alive forever, stalling the suite with
@@ -269,6 +280,13 @@ test('API card lifecycle: create → set → move → read → cancel', async ()
     r = await fetch(`${base}/api/cards/${id}/set${q}`, { method: 'POST', headers: h, body: '{"agent":"bogus"}' });
     assert.equal(r.status, 400);
 
+    // Budget rejects the Codex route instead of silently stranding it.
+    r = await fetch(`${base}/api/cards/${id}/move${q}`, { method: 'POST', headers: h, body: '{"status":"Plan"}' });
+    assert.equal(r.status, 400);
+    assert.match((await r.json()).error, /budget mode requires Claude/);
+    r = await fetch(`${base}/api/cards/${id}/set${q}`, { method: 'POST', headers: h, body: '{"agent":"claude"}' });
+    assert.equal(r.status, 200);
+
     // legal human move Review→Plan (budget: no agent spawned)
     r = await fetch(`${base}/api/cards/${id}/move${q}`, { method: 'POST', headers: h, body: '{"status":"Plan"}' });
     assert.equal(r.status, 200);
@@ -492,7 +510,7 @@ test('API per-column routing: /api/commands carries stage routing; /api/stages s
 
     // set Build → codex / gpt-5-codex
     r = await fetch(`${base}/api/stages${q}`, { method: 'POST', headers: h, body: JSON.stringify({ column: 'Build', agent: 'codex', model: 'gpt-5-codex' }) });
-    assert.equal(r.status, 200);
+    assert.equal(r.status, 200, r.status !== 200 ? await r.text() : '');
     r = await fetch(`${base}/api/commands${q}`, { headers: { 'x-todomd-token': tok } });
     body = await r.json();
     const build2 = body.commands.find((c) => c.column === 'Build');
@@ -501,7 +519,7 @@ test('API per-column routing: /api/commands carries stage routing; /api/stages s
 
     // clearing the agent falls back to inherit
     r = await fetch(`${base}/api/stages${q}`, { method: 'POST', headers: h, body: JSON.stringify({ column: 'Build', agent: '' }) });
-    assert.equal(r.status, 200);
+    assert.equal(r.status, 200, r.status !== 200 ? await r.text() : '');
     r = await fetch(`${base}/api/commands${q}`, { headers: { 'x-todomd-token': tok } });
     assert.equal((await r.json()).commands.find((c) => c.column === 'Build').agent, '');
 
@@ -510,7 +528,7 @@ test('API per-column routing: /api/commands carries stage routing; /api/stages s
     r = await fetch(`${base}/api/stages${q}`, { method: 'POST', headers: h, body: JSON.stringify({ column: 'Build', agent: 'gemini' }) });
     assert.equal(r.status, 200);
     r = await fetch(`${base}/api/stages${q}`, { method: 'POST', headers: h, body: JSON.stringify({ column: 'Build', agent: 'agy' }) });
-    assert.equal(r.status, 200);
+    assert.equal(r.status, 200, r.status !== 200 ? await r.text() : '');
     r = await fetch(`${base}/api/commands${q}`, { headers: { 'x-todomd-token': tok } });
     assert.equal((await r.json()).commands.find((c) => c.column === 'Build').agent, 'gemini');
     r = await fetch(`${base}/api/stages${q}`, { method: 'POST', headers: h, body: JSON.stringify({ column: 'Nope', agent: 'codex' }) });
@@ -1099,7 +1117,7 @@ test('API difficulty routing: /api/stages validates and saves the Build map; /ap
   try {
     let r = await fetch(`${base}/api/stages${q}`, { method: 'POST', headers: h,
       body: JSON.stringify({ column: 'Build', route_by_complexity: { low: { agent: 'gemini', model: 'gemini-3.7-flash-high' }, medium: { agent: '' } } }) });
-    assert.equal(r.status, 200);
+    assert.equal(r.status, 200, r.status !== 200 ? await r.text() : '');
     r = await fetch(`${base}/api/commands${q}`, { headers: { 'x-todomd-token': tok } });
     const build = (await r.json()).commands.find((c) => c.column === 'Build');
     assert.deepEqual(build.route_by_complexity, { low: { agent: 'gemini', model: 'gemini-3.7-flash-high' } });
@@ -1112,7 +1130,7 @@ test('API difficulty routing: /api/stages validates and saves the Build map; /ap
     assert.equal(r.status, 400);
     // clearing
     r = await fetch(`${base}/api/stages${q}`, { method: 'POST', headers: h, body: JSON.stringify({ column: 'Build', route_by_complexity: {} }) });
-    assert.equal(r.status, 200);
+    assert.equal(r.status, 200, r.status !== 200 ? await r.text() : '');
     r = await fetch(`${base}/api/commands${q}`, { headers: { 'x-todomd-token': tok } });
     assert.deepEqual((await r.json()).commands.find((c) => c.column === 'Build').route_by_complexity, {});
   } finally { await srv.close(); }

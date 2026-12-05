@@ -321,6 +321,18 @@ if (cmd === 'upgrade-commands') {
   process.exit(0);
 }
 
+if (cmd === 'budget-reconcile') {
+  const { reconcileBudget } = await import('../src/budget-reconcile.js');
+  try {
+    const result = await reconcileBudget(process.cwd());
+    console.log(JSON.stringify(result));
+    process.exit(result.ok ? 0 : 1);
+  } catch (error) {
+    console.error(JSON.stringify({ ok: false, error: error.message }));
+    process.exit(1);
+  }
+}
+
 if (cmd === 'fanout') {
   const id = positional[1];
   if (!id) { console.error('usage: todomd fanout <id>'); process.exit(1); }

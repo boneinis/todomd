@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { isolateHome, makeRepo, writeCard, until, git, BUDGET } from '../helpers.js';
+import { isolateHome, makeRepo, writeCard, until, git, tmp, BUDGET } from '../helpers.js';
 import { addProject } from '../../src/registry.js';
 import { startServer } from '../../src/server.js';
 import { appendIntakeAudit } from '../../src/screen.js';
@@ -109,9 +109,15 @@ function hostileBoard() {
 // would be ~8s of pure overhead per run.
 let page, srv, name, viewerToken, boardRepo;
 const SKIP = 'no Chrome/Chromium found (set TODOMD_CHROME_BIN to run this)';
+const priorGeminiBin = process.env.TODOMD_GEMINI_BIN;
 
 before(async () => {
   isolateHome();
+  // The UI contract uses a fixed model inventory, independent of installed
+  // gateway versions or account catalog changes on the machine running tests.
+  const gateway = path.join(tmp('ui-models'), 'agy');
+  fs.writeFileSync(gateway, '#!/usr/bin/env node\nprocess.stdout.write("gemini-3.7-flash-high\\tFixture\\n");\n', { mode: 0o755 });
+  process.env.TODOMD_GEMINI_BIN = gateway;
   recordUsage({ run_id: 'ui-codex', provider: 'codex', model: 'gpt-5.6-sol', execution_type: 'subscription_cli',
     usage: { available: true, input_tokens: 1200, cached_input_tokens: 900, output_tokens: 50 } });
   recordUsage({ run_id: 'ui-gateway', provider: 'gemini', execution_type: 'gateway', usage: { available: false } });
@@ -128,6 +134,8 @@ before(async () => {
 after(async () => {
   try { await page?.close(); } catch { /* browser already gone */ }
   try { srv?.close(); } catch { /* already closed */ }
+  if (priorGeminiBin === undefined) delete process.env.TODOMD_GEMINI_BIN;
+  else process.env.TODOMD_GEMINI_BIN = priorGeminiBin;
 });
 
 test('list view keeps hostile cards accessible, expands epics, filters children and persists layout', async (t) => {
