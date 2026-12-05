@@ -48,4 +48,3 @@ export function cardVendor(config, card, stageName) {
   const routed = complexityRoute(config, card, stageName);
   return normalizeVendor(card?.data?.agent || routed?.agent || stageAgent || config.default_agent || 'claude');
 }
-
